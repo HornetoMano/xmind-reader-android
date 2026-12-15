@@ -51,9 +51,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import br.felipe.xmindreader.BuildConfig
 import br.felipe.xmindreader.model.XmindDocument
 import br.felipe.xmindreader.model.XmindTopic
 import br.felipe.xmindreader.parser.XmindParser
+import br.felipe.xmindreader.prefs.AppPreferences
+import br.felipe.xmindreader.prefs.ThemeMode
+import br.felipe.xmindreader.prefs.ViewMode
+import br.felipe.xmindreader.ui.mindmap.MindMapView
+import br.felipe.xmindreader.update.UpdateCheckResult
+import br.felipe.xmindreader.update.UpdateChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,7 +77,11 @@ private const val SAMPLE_NAME = "exemplo-novo.xmind (exemplo incluído)"
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun XmindReaderApp(initialUri: Uri? = null) {
+fun XmindReaderApp(
+    initialUri: Uri? = null,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -79,6 +90,11 @@ fun XmindReaderApp(initialUri: Uri? = null) {
     var isLoading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedTopic by remember { mutableStateOf<XmindTopic?>(null) }
+
+    var viewMode by remember { mutableStateOf(AppPreferences.loadViewMode(context)) }
+    var showThemeDialog by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
 
     var sheetIndex by remember(document) { mutableIntStateOf(0) }
     var query by remember(document) { mutableStateOf("") }
@@ -112,6 +128,28 @@ fun XmindReaderApp(initialUri: Uri? = null) {
         }
     }
 
+    /**
+     * Checks GitHub Releases for a newer version.
+     * Manual checks always show the result dialog; the automatic (launch)
+     * check only interrupts the user when an update is actually available.
+     */
+    fun checkUpdates(manual: Boolean) {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                UpdateChecker.checkLatest(BuildConfig.VERSION_NAME)
+            }
+            checkingUpdate = false
+            if (result !is UpdateCheckResult.Failed) {
+                AppPreferences.saveLastUpdateCheck(context)
+            }
+            if (manual || result is UpdateCheckResult.Available) {
+                updateResult = result
+            }
+        }
+    }
+
     fun openUri(uri: Uri): InputStream? =
         if (uri.scheme == "file") {
             uri.path?.let { FileInputStream(File(it)) }
@@ -139,6 +177,11 @@ fun XmindReaderApp(initialUri: Uri? = null) {
         if (initialUri != null) parseInBackground({ openUri(initialUri) }, displayNameOf(initialUri))
     }
 
+    // Automatic update check: at most once a day, silent unless something new exists.
+    LaunchedEffect(Unit) {
+        if (AppPreferences.shouldAutoCheck(context)) checkUpdates(manual = false)
+    }
+
     Scaffold(
         topBar = { TopAppBar(title = { Text("Leitor XMind") }) },
     ) { padding ->
@@ -161,6 +204,18 @@ fun XmindReaderApp(initialUri: Uri? = null) {
                 if (isLoading) {
                     Spacer(Modifier.width(16.dp))
                     CircularProgressIndicator(Modifier.size(28.dp))
+                }
+            }
+
+            Row {
+                androidx.compose.material3.TextButton(onClick = { showThemeDialog = true }) {
+                    Text("Tema: ${themeMode.label}")
+                }
+                androidx.compose.material3.TextButton(
+                    onClick = { checkUpdates(manual = true) },
+                    enabled = !checkingUpdate,
+                ) {
+                    Text(if (checkingUpdate) "Verificando…" else "Verificar atualizações")
                 }
             }
 
@@ -210,41 +265,73 @@ fun XmindReaderApp(initialUri: Uri? = null) {
                 }
 
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Buscar nos tópicos...") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Row {
+                    FilterChip(
+                        selected = viewMode == ViewMode.LIST,
+                        onClick = {
+                            viewMode = ViewMode.LIST
+                            AppPreferences.saveViewMode(context, ViewMode.LIST)
+                        },
+                        label = { Text("Lista") },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    FilterChip(
+                        selected = viewMode == ViewMode.MAP,
+                        onClick = {
+                            viewMode = ViewMode.MAP
+                            AppPreferences.saveViewMode(context, ViewMode.MAP)
+                        },
+                        label = { Text("Mapa") },
+                    )
+                }
 
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider()
+                if (viewMode == ViewMode.LIST) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Buscar nos tópicos...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
-                val searching = query.isNotBlank()
-                // While searching, matching topics and their ancestors are
-                // shown fully expanded regardless of the collapse state.
-                val rows = flattenVisible(sheet.root, expandedIds, query)
-                if (rows.isEmpty()) {
-                    Spacer(Modifier.height(16.dp))
-                    Text("Nenhum tópico encontrado para \"$query\".")
-                } else {
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                        items(rows, key = { it.topic.id }) { row ->
-                            TopicRow(
-                                row = row,
-                                expanded = searching || row.topic.id in expandedIds,
-                                onToggle = {
-                                    expandedIds = if (row.topic.id in expandedIds) {
-                                        expandedIds - row.topic.id
-                                    } else {
-                                        expandedIds + row.topic.id
-                                    }
-                                },
-                                onClick = { selectedTopic = row.topic },
-                            )
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider()
+
+                    val searching = query.isNotBlank()
+                    // While searching, matching topics and their ancestors are
+                    // shown fully expanded regardless of the collapse state.
+                    val rows = flattenVisible(sheet.root, expandedIds, query)
+                    if (rows.isEmpty()) {
+                        Spacer(Modifier.height(16.dp))
+                        Text("Nenhum tópico encontrado para \"$query\".")
+                    } else {
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                            items(rows, key = { it.topic.id }) { row ->
+                                TopicRow(
+                                    row = row,
+                                    expanded = searching || row.topic.id in expandedIds,
+                                    onToggle = {
+                                        expandedIds = if (row.topic.id in expandedIds) {
+                                            expandedIds - row.topic.id
+                                        } else {
+                                            expandedIds + row.topic.id
+                                        }
+                                    },
+                                    onClick = { selectedTopic = row.topic },
+                                )
+                            }
                         }
                     }
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                    // Visual map: pan/zoom canvas, tap a node for its details.
+                    MindMapView(
+                        root = sheet.root,
+                        selectedTopic = selectedTopic,
+                        onTopicClick = { selectedTopic = it },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
                 }
             } else if (!isLoading && error == null) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -265,6 +352,21 @@ fun XmindReaderApp(initialUri: Uri? = null) {
             resources = document?.resources.orEmpty(),
             onDismiss = { selectedTopic = null },
         )
+    }
+
+    if (showThemeDialog) {
+        ThemeModeDialog(
+            current = themeMode,
+            onSelect = { mode ->
+                onThemeModeChange(mode)
+                showThemeDialog = false
+            },
+            onDismiss = { showThemeDialog = false },
+        )
+    }
+
+    updateResult?.let { result ->
+        UpdateResultDialog(result = result, onDismiss = { updateResult = null })
     }
 }
 

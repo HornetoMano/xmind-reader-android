@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- No permissions: files are opened through the Storage Access Framework,
-         which grants temporary read access to the exact URI the user picked. -->
+    <!-- Internet is used only by the update checker (GitHub Releases API).
+         Opening .xmind files needs no permission: the Storage Access
+         Framework grants temporary read access to the exact URI picked. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="true"
