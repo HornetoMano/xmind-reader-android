@@ -63,9 +63,13 @@ app/src/test/.../                        Testes: parser, layout do mapa e Update
 - **Tema escuro:** botão *Tema* na tela inicial — Sistema (segue o aparelho),
   Claro ou Escuro; a escolha fica salva (SharedPreferences) e vale para
   toda a UI, inclusive o Mapa.
-- **Modo Mapa:** alternância *Lista/Mapa* acima da árvore. No Mapa, arraste
+- **Modo Mapa:** alternância *Lista/Mapa* acima da árvore. Ao entrar, o mapa
+  ocupa a tela cheia (sem TopAppBar, sem controles e com as barras do
+  sistema ocultas; o botão *← Lista* ou o Back do sistema volta). Arraste
   para mover, pinçe (ou use `+`/`−`) para zoom, `⌂` para enquadrar tudo e
-  toque num nó para abrir os detalhes. O último modo usado é lembrado.
+  toque num nó para abrir os detalhes. Os nós são dimensionados pelo texto
+  real medido, então títulos longos quebram em várias linhas sem corte. O
+  último modo usado é lembrado.
 - **Atualizações:** botão *Verificar atualizações* consulta a última
   Release de `HornetoMano/xmind-reader-android` no GitHub e compara com a
   versão instalada (`BuildConfig.VERSION_NAME`). Se houver versão nova,
@@ -99,8 +103,9 @@ python3 tools/make_sample_xmind.py   # (re)gera os .xmind de exemplo
 ## Limitações deste esqueleto (de propósito)
 
 - No modo Mapa, os nós não são reposicionados conforme o arquivo: o layout
-  é recalculado (ramificações balanceadas L/D) e a largura dos nós é
-  estimada pelo comprimento do título (texto excedente é elipsado).
+  é recalculado (ramificações balanceadas L/D). A largura dos nós é medida
+  do texto real (máx. ~260dp, com quebra de linhas), então títulos muito
+  longos geram nós altos/largos em vez de texto cortado.
 - Relações (setas), callouts, estilo do tema/fontes e posicionamento
   originais são ignorados; apenas a hierarquia de tópicos é lida.
 - No modo Lista, tópicos de resumo e flutuantes são exibidos marcados
