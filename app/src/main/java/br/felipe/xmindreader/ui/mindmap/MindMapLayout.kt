@@ -9,6 +9,9 @@ enum class NodeKind {
     SUMMARY,
 }
 
+/** Measured size of one node, in dp units. */
+data class NodeSize(val width: Float, val height: Float)
+
 /** A topic placed on the virtual canvas. Coordinates are in dp units. */
 data class PositionedTopic(
     val topic: XmindTopic,
@@ -41,11 +44,14 @@ data class MindMapLayout(
  * there subtrees flow outward. Summary and floating topics hang on the
  * right side of the root.
  *
- * Node widths are estimated from the title length (full text metrics are
- * handled at draw time with ellipsizing), heights are constant.
+ * Node sizes come from [nodeSizeFor] so the caller can measure the real
+ * rendered text (see MindMapView) and nodes grow/shrink to fit their
+ * titles instead of clipping them. The default estimator (title length,
+ * fixed height) is used when no measurement is supplied, e.g. in tests.
  */
 object MindMapLayoutEngine {
 
+    /** Default/minimum node height used by the estimator. */
     const val NODE_HEIGHT = 42f
     const val H_GAP = 64f
     const val V_GAP = 16f
@@ -53,11 +59,17 @@ object MindMapLayoutEngine {
     fun nodeWidth(topic: XmindTopic): Float =
         (topic.title.length * 7.5f + 36f).coerceIn(96f, 260f)
 
-    fun layout(root: XmindTopic): MindMapLayout {
+    fun defaultNodeSize(topic: XmindTopic): NodeSize =
+        NodeSize(width = nodeWidth(topic), height = NODE_HEIGHT)
+
+    fun layout(
+        root: XmindTopic,
+        nodeSizeFor: (XmindTopic) -> NodeSize = { defaultNodeSize(it) },
+    ): MindMapLayout {
         val nodes = mutableListOf<PositionedTopic>()
         val edges = mutableListOf<Pair<Int, Int>>()
 
-        val (leftAttached, rightAttached) = balancedSplit(root.children)
+        val (leftAttached, rightAttached) = balancedSplit(root.children, nodeSizeFor)
 
         val rightEntries: List<Pair<XmindTopic, NodeKind>> =
             rightAttached.map { it to NodeKind.ATTACHED } +
@@ -66,26 +78,26 @@ object MindMapLayoutEngine {
         val leftEntries: List<Pair<XmindTopic, NodeKind>> =
             leftAttached.map { it to NodeKind.ATTACHED }
 
-        val leftSizes = leftEntries.map { (topic, _) -> sizeOf(topic, flowChildren(topic)) }
-        val rightSizes = rightEntries.map { (topic, _) -> sizeOf(topic, flowChildren(topic)) }
+        val leftSizes = leftEntries.map { (topic, _) -> sizeOf(topic, flowChildren(topic), nodeSizeFor) }
+        val rightSizes = rightEntries.map { (topic, _) -> sizeOf(topic, flowChildren(topic), nodeSizeFor) }
 
         val leftBlockW = leftSizes.maxOfOrNull { it.width } ?: 0f
         val rightBlockW = rightSizes.maxOfOrNull { it.width } ?: 0f
         val leftTotalH = totalHeight(leftSizes)
         val rightTotalH = totalHeight(rightSizes)
 
-        val rootW = nodeWidth(root)
+        val rootSize = nodeSizeFor(root)
         val rootX = leftBlockW + if (leftEntries.isEmpty()) 0f else H_GAP
-        val totalHeight = maxOf(NODE_HEIGHT, leftTotalH, rightTotalH)
+        val totalHeight = maxOf(rootSize.height, leftTotalH, rightTotalH)
         val rootIndex = nodes.size
         nodes += PositionedTopic(
             topic = root,
             kind = NodeKind.ATTACHED,
             depth = 0,
             x = rootX,
-            y = (totalHeight - NODE_HEIGHT) / 2f,
-            width = rootW,
-            height = NODE_HEIGHT,
+            y = (totalHeight - rootSize.height) / 2f,
+            width = rootSize.width,
+            height = rootSize.height,
         )
 
         // Left side: subtrees flow right-to-left, node right edges aligned.
@@ -101,6 +113,7 @@ object MindMapLayoutEngine {
                 originX = originX,
                 originY = cursorY,
                 size = size,
+                nodeSizeFor = nodeSizeFor,
                 nodes = nodes,
                 edges = edges,
             )
@@ -109,7 +122,7 @@ object MindMapLayoutEngine {
         }
 
         // Right side: subtrees flow left-to-right, node left edges aligned.
-        val rightBlockX = rootX + rootW + if (rightEntries.isEmpty()) 0f else H_GAP
+        val rightBlockX = rootX + rootSize.width + if (rightEntries.isEmpty()) 0f else H_GAP
         cursorY = (totalHeight - rightTotalH) / 2f
         rightEntries.forEachIndexed { i, (topic, kind) ->
             val size = rightSizes[i]
@@ -121,6 +134,7 @@ object MindMapLayoutEngine {
                 originX = rightBlockX,
                 originY = cursorY,
                 size = size,
+                nodeSizeFor = nodeSizeFor,
                 nodes = nodes,
                 edges = edges,
             )
@@ -128,7 +142,7 @@ object MindMapLayoutEngine {
             cursorY += size.height + V_GAP
         }
 
-        val totalWidth = if (rightEntries.isEmpty()) rootX + rootW else rightBlockX + rightBlockW
+        val totalWidth = if (rightEntries.isEmpty()) rootX + rootSize.width else rightBlockX + rightBlockW
         return MindMapLayout(nodes = nodes, edges = edges, width = totalWidth, height = totalHeight)
     }
 
@@ -138,17 +152,19 @@ object MindMapLayoutEngine {
             topic.summaryChildren.map { it to NodeKind.SUMMARY } +
             topic.detachedChildren.map { it to NodeKind.DETACHED }
 
-    private data class NodeSize(val width: Float, val height: Float)
-
-    private fun sizeOf(topic: XmindTopic, children: List<Pair<XmindTopic, NodeKind>>): NodeSize {
-        val ownWidth = nodeWidth(topic)
-        if (children.isEmpty()) return NodeSize(ownWidth, NODE_HEIGHT)
-        val childSizes = children.map { (child, _) -> sizeOf(child, flowChildren(child)) }
+    private fun sizeOf(
+        topic: XmindTopic,
+        children: List<Pair<XmindTopic, NodeKind>>,
+        nodeSizeFor: (XmindTopic) -> NodeSize,
+    ): NodeSize {
+        val own = nodeSizeFor(topic)
+        if (children.isEmpty()) return own
+        val childSizes = children.map { (child, _) -> sizeOf(child, flowChildren(child), nodeSizeFor) }
         val childrenHeight = totalHeight(childSizes)
         val maxChildWidth = childSizes.maxOf { it.width }
         return NodeSize(
-            width = ownWidth + H_GAP + maxChildWidth,
-            height = maxOf(NODE_HEIGHT, childrenHeight),
+            width = own.width + H_GAP + maxChildWidth,
+            height = maxOf(own.height, childrenHeight),
         )
     }
 
@@ -169,20 +185,21 @@ object MindMapLayoutEngine {
         originX: Float,
         originY: Float,
         size: NodeSize,
+        nodeSizeFor: (XmindTopic) -> NodeSize,
         nodes: MutableList<PositionedTopic>,
         edges: MutableList<Pair<Int, Int>>,
     ): Int {
-        val ownWidth = nodeWidth(topic)
-        val nodeX = if (direction >= 0) originX else originX + size.width - ownWidth
-        val nodeY = originY + (size.height - NODE_HEIGHT) / 2f
+        val own = nodeSizeFor(topic)
+        val nodeX = if (direction >= 0) originX else originX + size.width - own.width
+        val nodeY = originY + (size.height - own.height) / 2f
 
         val index = nodes.size
-        nodes += PositionedTopic(topic, kind, depth, nodeX, nodeY, ownWidth, NODE_HEIGHT)
+        nodes += PositionedTopic(topic, kind, depth, nodeX, nodeY, own.width, own.height)
 
         val children = flowChildren(topic)
         if (children.isEmpty()) return index
 
-        val childSizes = children.map { (child, _) -> sizeOf(child, flowChildren(child)) }
+        val childSizes = children.map { (child, _) -> sizeOf(child, flowChildren(child), nodeSizeFor) }
         val childrenHeight = totalHeight(childSizes)
         val maxChildWidth = childSizes.maxOf { it.width }
         var cursorY = originY + (size.height - childrenHeight) / 2f
@@ -190,7 +207,7 @@ object MindMapLayoutEngine {
         children.forEachIndexed { i, (child, childKind) ->
             val childSize = childSizes[i]
             val childOriginX = if (direction >= 0) {
-                originX + ownWidth + H_GAP
+                originX + own.width + H_GAP
             } else {
                 originX + (maxChildWidth - childSize.width)
             }
@@ -202,6 +219,7 @@ object MindMapLayoutEngine {
                 originX = childOriginX,
                 originY = cursorY,
                 size = childSize,
+                nodeSizeFor = nodeSizeFor,
                 nodes = nodes,
                 edges = edges,
             )
@@ -212,13 +230,16 @@ object MindMapLayoutEngine {
     }
 
     /** Greedily assigns root branches to the currently shorter side. */
-    private fun balancedSplit(children: List<XmindTopic>): Pair<List<XmindTopic>, List<XmindTopic>> {
+    private fun balancedSplit(
+        children: List<XmindTopic>,
+        nodeSizeFor: (XmindTopic) -> NodeSize,
+    ): Pair<List<XmindTopic>, List<XmindTopic>> {
         val left = mutableListOf<XmindTopic>()
         val right = mutableListOf<XmindTopic>()
         var leftHeight = 0f
         var rightHeight = 0f
         children.forEach { child ->
-            val h = sizeOf(child, flowChildren(child)).height
+            val h = sizeOf(child, flowChildren(child), nodeSizeFor).height
             if (leftHeight <= rightHeight) {
                 left += child
                 leftHeight += h + if (left.size > 1) V_GAP else 0f

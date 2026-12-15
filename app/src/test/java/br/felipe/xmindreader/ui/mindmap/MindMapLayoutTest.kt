@@ -70,6 +70,30 @@ class MindMapLayoutTest {
     }
 
     @Test
+    fun usesMeasuredNodeSizes() {
+        // Simulates MindMapView measuring real text: variable widths/heights,
+        // e.g. a long title wrapping onto three lines (taller node).
+        val sizes = mapOf(
+            "root" to NodeSize(150f, 48f),
+            "long" to NodeSize(280f, 84f),
+            "short" to NodeSize(100f, 40f),
+        )
+        val root = topic(
+            "root", "Central",
+            topic("long", "Um título muito longo que quebra em várias linhas no mapa"),
+            topic("short", "Curto"),
+        )
+        val layout = MindMapLayoutEngine.layout(root) { sizes.getValue(it.id) }
+        assertEquals(3, layout.nodes.size)
+        layout.nodes.forEach { node ->
+            val expected = sizes.getValue(node.topic.id)
+            assertEquals(expected.width, node.width, 0.001f)
+            assertEquals(expected.height, node.height, 0.001f)
+        }
+        assertNoOverlaps(layout)
+    }
+
+    @Test
     fun detachedAndSummaryHangOnTheRight() {
         val root = XmindTopic(
             id = "root",

@@ -1,5 +1,6 @@
 package br.felipe.xmindreader
 
+import android.app.Activity
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -9,11 +10,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import br.felipe.xmindreader.prefs.AppPreferences
 import br.felipe.xmindreader.prefs.ThemeMode
 import br.felipe.xmindreader.ui.XmindReaderApp
@@ -44,9 +49,7 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
-
-            MaterialTheme(
-                colorScheme = if (useDarkTheme) {
+            val colorScheme = if (useDarkTheme) {
                     darkColorScheme(
                         primary = Color(0xFF90CAF9),
                         onPrimary = Color(0xFF0D47A1),
@@ -62,8 +65,22 @@ class MainActivity : ComponentActivity() {
                         background = Color(0xFFF7F9FC),
                         surface = Color.White,
                     )
-                },
-            ) {
+                }
+
+            // Paint the system bars with the theme background instead of the
+            // platform theme's default white, and match icon tint to the theme.
+            val view = LocalView.current
+            SideEffect {
+                val window = (view.context as Activity).window
+                window.statusBarColor = colorScheme.background.toArgb()
+                window.navigationBarColor = colorScheme.background.toArgb()
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !useDarkTheme
+                    isAppearanceLightNavigationBars = !useDarkTheme
+                }
+            }
+
+            MaterialTheme(colorScheme = colorScheme) {
                 Surface(color = MaterialTheme.colorScheme.background) {
                     XmindReaderApp(
                         initialUri = initialUri,

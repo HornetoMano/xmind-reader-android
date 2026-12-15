@@ -68,7 +68,46 @@ fun MindMapView(
     val unitPx = with(density) { 1.dp.toPx() }
     val fontScale = density.fontScale
 
-    val layout = remember(root) { MindMapLayoutEngine.layout(root) }
+    // Measure every title with the real text layout first, so each node
+    // grows to fit its text (wrapped, up to a max width) instead of
+    // clipping/ellipsizing it. Sizes feed the layout engine below.
+    val textMeasurer = rememberTextMeasurer()
+    val depthById = remember(root) {
+        val depths = mutableMapOf<String, Int>()
+        fun walk(topic: XmindTopic, depth: Int) {
+            if (topic.id !in depths) depths[topic.id] = depth
+            topic.allChildren.forEach { walk(it, depth + 1) }
+        }
+        walk(root, 0)
+        depths
+    }
+    val nodeSizesById = remember(root, unitPx, fontScale) {
+        root.flatten().distinctBy { it.id }.associate { topic ->
+            val measured = textMeasurer.measure(
+                text = AnnotatedString(topic.title.ifBlank { "(sem título)" }),
+                style = TextStyle(
+                    fontSize = 13.sp,
+                    color = Color.Black, // color does not affect measured size
+                    fontWeight = if ((depthById[topic.id] ?: 0) == 0) FontWeight.Bold else FontWeight.Normal,
+                ),
+                maxLines = Int.MAX_VALUE,
+                overflow = TextOverflow.Clip,
+                constraints = Constraints(
+                    maxWidth = (260 * unitPx).toInt().coerceAtLeast(1),
+                    maxHeight = Int.MAX_VALUE,
+                ),
+            )
+            topic.id to NodeSize(
+                width = (measured.size.width / unitPx + 32f).coerceIn(96f, 292f),
+                height = (measured.size.height / unitPx + 24f).coerceAtLeast(42f),
+            )
+        }
+    }
+    val layout = remember(root, nodeSizesById) {
+        MindMapLayoutEngine.layout(root) { topic ->
+            nodeSizesById[topic.id] ?: MindMapLayoutEngine.defaultNodeSize(topic)
+        }
+    }
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var scale by remember(root) { mutableFloatStateOf(1f) }
@@ -105,8 +144,8 @@ fun MindMapView(
         scale = newScale
     }
 
-    // Measure every label once per layout (not once per pan/zoom frame).
-    val textMeasurer = rememberTextMeasurer()
+    // Re-measure labels with their final colors/sizes for drawing.
+    // Constraints match the sizing pass above, so text fits by construction.
     val measuredLabels = remember(layout, unitPx, fontScale) {
         layout.nodes.map { node ->
             val (_, textColor) = nodeColors(colorScheme, node)
@@ -117,11 +156,11 @@ fun MindMapView(
                     color = textColor,
                     fontWeight = if (node.depth == 0) FontWeight.Bold else FontWeight.Normal,
                 ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = Int.MAX_VALUE,
+                overflow = TextOverflow.Clip,
                 constraints = Constraints(
-                    maxWidth = (node.width * unitPx - 16 * unitPx).toInt().coerceAtLeast(1),
-                    maxHeight = (node.height * unitPx - 12 * unitPx).toInt().coerceAtLeast(1),
+                    maxWidth = (node.width * unitPx - 32 * unitPx).toInt().coerceAtLeast(1),
+                    maxHeight = (node.height * unitPx - 24 * unitPx).toInt().coerceAtLeast(1),
                 ),
             )
         }

@@ -1,8 +1,10 @@
 package br.felipe.xmindreader.ui
 
+import android.app.Activity
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -35,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,6 +64,9 @@ import br.felipe.xmindreader.prefs.ViewMode
 import br.felipe.xmindreader.ui.mindmap.MindMapView
 import br.felipe.xmindreader.update.UpdateCheckResult
 import br.felipe.xmindreader.update.UpdateChecker
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -95,6 +101,14 @@ fun XmindReaderApp(
     var showThemeDialog by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+
+    /** Map mode takes the whole screen: no app bar, no controls, no system bars. */
+    val isMapFullscreen = viewMode == ViewMode.MAP && document != null
+
+    fun selectViewMode(mode: ViewMode) {
+        viewMode = mode
+        AppPreferences.saveViewMode(context, mode)
+    }
 
     var sheetIndex by remember(document) { mutableIntStateOf(0) }
     var query by remember(document) { mutableStateOf("") }
@@ -182,15 +196,44 @@ fun XmindReaderApp(
         if (AppPreferences.shouldAutoCheck(context)) checkUpdates(manual = false)
     }
 
+    // Fullscreen map: hide the system bars (swipe temporarily reveals them).
+    DisposableEffect(isMapFullscreen) {
+        val window = (context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        if (isMapFullscreen) {
+            controller?.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (isMapFullscreen) controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // System back in fullscreen map returns to the outline instead of leaving the app.
+    BackHandler(enabled = isMapFullscreen) {
+        selectViewMode(ViewMode.LIST)
+    }
+
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Leitor XMind") }) },
+        topBar = {
+            if (!isMapFullscreen) {
+                TopAppBar(title = { Text("Leitor XMind") })
+            }
+        },
     ) { padding ->
         Column(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(
+                    horizontal = if (isMapFullscreen) 0.dp else 16.dp,
+                    vertical = if (isMapFullscreen) 0.dp else 12.dp,
+                ),
         ) {
+          if (!isMapFullscreen) {
             Row {
                 Button(onClick = { filePicker.launch(arrayOf("*/*")) }) {
                     Text("Abrir .xmind")
@@ -237,9 +280,11 @@ fun XmindReaderApp(
                     Text(message, Modifier.padding(12.dp))
                 }
             }
+          } // if (!isMapFullscreen) — header controls
 
             val doc = document
             if (doc != null && sheet != null) {
+              if (!isMapFullscreen) {
                 Spacer(Modifier.height(14.dp))
                 Text(fileName.orEmpty(), style = MaterialTheme.typography.titleSmall)
                 Text(
@@ -284,6 +329,7 @@ fun XmindReaderApp(
                         label = { Text("Mapa") },
                     )
                 }
+              } // if (!isMapFullscreen) — file header, thumbnail, sheet chips, mode toggle
 
                 if (viewMode == ViewMode.LIST) {
                     Spacer(Modifier.height(8.dp))
@@ -324,14 +370,40 @@ fun XmindReaderApp(
                         }
                     }
                 } else {
-                    Spacer(Modifier.height(8.dp))
-                    // Visual map: pan/zoom canvas, tap a node for its details.
-                    MindMapView(
-                        root = sheet.root,
-                        selectedTopic = selectedTopic,
-                        onTopicClick = { selectedTopic = it },
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                    )
+                    // Fullscreen visual map: pan/zoom canvas filling the screen,
+                    // with back-to-list and sheet switching overlaid on top.
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        MindMapView(
+                            root = sheet.root,
+                            selectedTopic = selectedTopic,
+                            onTopicClick = { selectedTopic = it },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .fillMaxWidth()
+                                .padding(8.dp),
+                        ) {
+                            Button(onClick = { selectViewMode(ViewMode.LIST) }) {
+                                Text("← Lista")
+                            }
+                            if (doc.sheets.size > 1) {
+                                Spacer(Modifier.width(8.dp))
+                                LazyRow(Modifier.weight(1f)) {
+                                    itemsIndexed(doc.sheets) { index, s ->
+                                        FilterChip(
+                                            selected = index == sheetIndex,
+                                            onClick = { sheetIndex = index },
+                                            label = { Text(s.title) },
+                                            modifier = Modifier.padding(end = 8.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } else if (!isLoading && error == null) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
